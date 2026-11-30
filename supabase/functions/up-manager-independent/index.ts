@@ -409,11 +409,17 @@ Deno.serve(async req=>{
    return reply(origin,{ok:true,couriers:r.data||[]});
   }
   if(action==="applications_list"){
+   authorizeRole(role,privateRoles);
    const r=await db.from("up_courier_applications")
     .select("id,full_name,phone,email,state,vehicle,reviewed_at,reviewed_by,created_at")
     .order("created_at",{ascending:false}).limit(250);
    if(r.error)throw r.error;
    return reply(origin,{ok:true,applications:r.data||[]});
+  }
+  if(action==="enrollment_security_audit"){
+   authorizeRole(role,["OWNER"]);
+   const r=await db.from("up_enrollment_security_audit").select("id,created_at,actor,action,entity_id,details").eq("entity_id",id(body.application_id)).order("created_at",{ascending:false}).limit(100);
+   if(r.error)throw r.error;return reply(origin,{ok:true,events:r.data||[]});
   }
   if(action==="application_detail"){
    authorizeRole(role,privateRoles);
@@ -422,7 +428,73 @@ Deno.serve(async req=>{
     .eq("id",id(body.application_id)).maybeSingle();
    if(r.error)throw r.error;
    if(!r.data)return fail(origin,404,"application_not_found");
+   if(obj(r.data.documents).enrollment_files)return fail(origin,409,"use_enrollment_detail_v2");
    return reply(origin,{ok:true,application:r.data});
+  }
+  if(action==="renewals_for_courier"){
+   authorizeRole(role,privateRoles);
+   const c=await db.from("up_couriers").select("firebase_uid").eq("id",id(body.courier_id)).maybeSingle();
+   if(c.error)throw c.error;if(!c.data)return fail(origin,404,"courier_not_found");
+   const a=await db.from("up_courier_applications").select("id").eq("firebase_uid",c.data.firebase_uid).maybeSingle();
+   if(a.error)throw a.error;if(!a.data)return reply(origin,{ok:true,renewals:[]});
+   const r=await db.from("up_document_renewals").select("id,kind,state,files,reason,created_at,verified_until").eq("application_id",a.data.id).order("created_at",{ascending:false}).limit(30);
+   if(r.error)throw r.error;
+   const result=[];
+   for(const item of r.data||[]){
+    const links:Record<string,string>={};
+    if(item.state==="PENDING")for(const [k,v] of Object.entries(obj(item.files))){
+     const path=txt(obj(v).path);
+     if(!/^[0-9a-f]{64}\/[0-9a-f-]{36}\/(cnh_front|cnh_back|crlv)\.jpg$/.test(path)||!path.endsWith("/"+k+".jpg"))return fail(origin,422,"invalid_attachments");
+     const signed=await db.storage.from("up-enrollment-private").createSignedUrl(path,180);if(signed.error)throw signed.error;links[k]=signed.data.signedUrl;
+    }
+    result.push({id:item.id,kind:item.kind,state:item.state,reason:item.reason,created_at:item.created_at,verified_until:item.verified_until,links});
+   }
+   if(result.some(x=>Object.keys(x.links).length)){
+    const audit=await db.from("up_enrollment_security_audit").insert({actor:uid,action:"RENEWAL_LINKS_ISSUED",entity_id:a.data.id,details:{count:result.filter(x=>Object.keys(x.links).length).length}});if(audit.error)throw audit.error;
+   }
+   return reply(origin,{ok:true,renewals:result});
+  }
+  if(action==="review_renewal"){
+   authorizeRole(role,privateRoles);
+   const due=txt(body.verified_until);
+   if(due&&!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(due))return fail(origin,422,"invalid_review_date");
+   const r=await db.rpc("up_manager_review_renewal",{p_renewal:id(body.renewal_id),p_manager:uid,p_decision:txt(body.decision).toUpperCase(),p_reason:txt(body.reason).slice(0,500),p_verified_until:due||null});
+   if(r.error){const code=txt(r.error.message);if(["review_stale","invalid_review","invalid_review_date","invalid_attachments","renewal_not_available"].includes(code))return fail(origin,422,code);throw r.error}
+   return reply(origin,{ok:true});
+  }
+  if(action==="document_compliance"){
+   authorizeRole(role,privateRoles);
+   const r=await db.rpc("up_courier_document_status",{p_courier:id(body.courier_id)});
+   if(r.error)throw r.error;
+   return reply(origin,{ok:true,compliance:r.data});
+  }
+  if(action==="enrollment_detail_v2"){
+   authorizeRole(role,privateRoles);
+   const r=await db.from("up_courier_applications").select("id,full_name,phone,email,state,vehicle,documents,payment_details,reviewed_at,reviewed_by,created_at").eq("id",id(body.application_id)).maybeSingle();
+   if(r.error)throw r.error;
+   if(!r.data)return fail(origin,404,"application_not_found");
+   const a=r.data,docs=obj(a.documents),files=obj(docs.enrollment_files);
+   if(!Object.keys(files).length)return reply(origin,{ok:true,legacy:true});
+   const safeFiles:Record<string,any>={};
+   for(const k of ["cnh_front","cnh_back","crlv","selfie","identity_front","identity_back"]){
+    const f=obj(files[k]),path=txt(f.path);
+    if(!path)continue;
+    if(!/^[0-9a-f]{64}\/[0-9a-f-]{36}\/(cnh_front|cnh_back|crlv|selfie|identity_front|identity_back)\.jpg$/.test(path)||!path.endsWith("/"+k+".jpg"))return fail(origin,422,"invalid_attachments");
+    const signed=await db.storage.from("up-enrollment-private").createSignedUrl(path,180);
+    if(signed.error)throw signed.error;
+    safeFiles[k]={status:f.status,reason:f.reason,reviewed_at:f.reviewed_at,url:signed.data.signedUrl};
+   }
+   const audit=await db.from("up_enrollment_security_audit").insert({actor:uid,action:"DOCUMENT_LINKS_ISSUED",entity_id:a.id,details:{count:Object.keys(safeFiles).length}});if(audit.error)throw audit.error;
+   return reply(origin,{ok:true,application:{id:a.id,full_name:a.full_name,phone:a.phone,email:a.email,state:a.state,vehicle:a.vehicle,documents:{cpf:docs.cpf,birth_date:docs.birth_date,address:docs.address,email_verified:docs.email_verified,cpf_checksum_valid:docs.cpf_checksum_valid,phone_verified:docs.phone_verified,review_checks:docs.review_checks,review_note:docs.review_note},payment_details:a.payment_details,reviewed_at:a.reviewed_at},files:safeFiles,batch:txt(obj(files.selfie).path).split("/")[1]});
+  }
+  if(action==="enrollment_review_v2"){
+   authorizeRole(role,privateRoles);
+   const decision=txt(body.decision).toUpperCase();
+   if(!["SAVE","APPROVED","NEEDS_CORRECTION","REJECTED"].includes(decision))return fail(origin,422,"invalid_review");
+   const dateValue=(v:unknown)=>{const d=txt(v);if(!d)return null;if(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d))throw Error("invalid_review_date");return d};
+   const r=await db.rpc("up_manager_review_enrollment_v2",{p_application:id(body.application_id),p_manager:uid,p_decision:decision,p_reviews:obj(body.reviews),p_reason:txt(body.reason).slice(0,500),p_cnh_expiry:dateValue(body.cnh_expiry),p_crlv_valid_until:dateValue(body.crlv_valid_until),p_expected_batch:txt(body.batch)});
+   if(r.error){const code=txt(r.error.message);if(["invalid_review","review_stale","enrollment_review_incomplete","invalid_license_expiry","invalid_crlv_deadline","reason_required","invalid_attachments","application_review_required"].includes(code))return fail(origin,422,code);throw r.error}
+   return reply(origin,{ok:true,result:r.data});
   }
   if(action==="review_application"){
    authorizeRole(role,privateRoles);
@@ -430,6 +502,9 @@ Deno.serve(async req=>{
    if(!["APPROVED","NEEDS_CORRECTION","REJECTED"].includes(decision))
     return fail(origin,422,"invalid_review");
    if(decision!=="APPROVED"&&reason.length<5)return fail(origin,422,"reason_required");
+   const target=await db.from("up_courier_applications").select("documents").eq("id",id(body.application_id)).maybeSingle();
+   if(target.error)throw target.error;
+   if(obj(target.data?.documents).enrollment_files)return fail(origin,409,"use_enrollment_review_v2");
    const r=await db.rpc("up_manager_review_application",{
     p_application:id(body.application_id),p_decision:decision,p_manager:uid,p_reason:reason
    });
@@ -448,6 +523,23 @@ Deno.serve(async req=>{
   }
 
   // Leitura autenticada. Não executa cobrança nem gera pedidos.
+  if(action==="arrival_policy_get"){
+   authorizeRole(role,operatingRoles);
+   const p=await db.from("up_settings").select("value").eq("id","arrival_policy").maybeSingle();
+   if(p.error)throw p.error;
+   return reply(origin,{ok:true,arrival:p.data?.value||{"enabled":false,"dynamic":true,"minutes":15,"min_minutes":5,"max_minutes":30,"buffer_minutes":4,"speed_kmh":20,"dispatch_radius_km":10}});
+  }
+  if(action==="arrival_policy_save"){
+   authorizeRole(role,privateRoles);
+   const value=body.value;
+   if(!value||typeof value!=="object"||Array.isArray(value)||typeof value.enabled!=="boolean"||typeof value.dynamic!=="boolean")return fail(origin,422,"invalid_arrival_policy");
+   const normalized={enabled:value.enabled,dynamic:value.dynamic,minutes:value.minutes,min_minutes:value.min_minutes,max_minutes:value.max_minutes,buffer_minutes:value.buffer_minutes,speed_kmh:value.speed_kmh,dispatch_radius_km:value.dispatch_radius_km};
+   const ranges=[[normalized.minutes,5,60],[normalized.min_minutes,3,60],[normalized.max_minutes,3,90],[normalized.buffer_minutes,0,30],[normalized.speed_kmh,5,60],[normalized.dispatch_radius_km,1,30]];
+   if(ranges.some(([v,min,max])=>!Number.isInteger(v)||v<min||v>max)||normalized.min_minutes>normalized.max_minutes)return fail(origin,422,"invalid_arrival_policy");
+   const saved=await db.rpc("up_arrival_policy_save",{p_actor:uid,p_value:normalized});
+   if(saved.error)throw saved.error;
+   return reply(origin,{ok:true,arrival:saved.data});
+  }
   if(action==="pricing_policy_get"){
    authorizeRole(role,operatingRoles);
    const [tariff,policy]=await Promise.all([
@@ -641,11 +733,11 @@ Deno.serve(async req=>{
    "job_unavailable","job_already_offered","courier_not_available","courier_busy",
    "invalid_manual_request","invalid_delivery_address","manual_request_conflict",
    "merchant_not_active","pickup_not_active",
-   "insufficient_wallet_balance","invalid_payout","payout_not_found","invalid_tariff","invalid_quote","quote_required","tariff_not_configured","quote_already_active",
+   "pix_review_required","insufficient_wallet_balance","invalid_payout","payout_not_found","invalid_tariff","invalid_quote","quote_required","tariff_not_configured","quote_already_active",
    "payout_already_paid_different_reference","payout_cannot_be_paid"
   ];
   if(safe.includes(message))return fail(origin,message==="insufficient_permissions"?403:409,message);
-  console.error("[UP manager independent]",message.slice(0,150));
+  console.error("[UP manager independent] operation_failed");
   return fail(origin,500,"manager_operation_failed");
  }
 });

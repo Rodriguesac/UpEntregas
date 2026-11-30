@@ -1,6 +1,23 @@
 "use strict";
 const PRICE={map:null,marks:[],pts:{shop:null,a:null,b:null},chosen:"shop"};
 const cash=n=>Number(n||0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+const ARRIVAL_DEFAULTS={"enabled":false,"dynamic":true,"minutes":15,"min_minutes":5,"max_minutes":30,"buffer_minutes":4,"speed_kmh":20,"dispatch_radius_km":10};
+function arrivalPolicyPanel(can){
+ const p=STORE.data.arrivalPolicy||ARRIVAL_DEFAULTS;
+ const field=(key,label,min,max)=>'<label for="arrival_'+key+'">'+label+'</label><input class="field" id="arrival_'+key+'" type="number" min="'+min+'" max="'+max+'" step="1" value="'+(Number.isInteger(p[key])?p[key]:ARRIVAL_DEFAULTS[key])+'" '+(can?'':'disabled')+'>';
+ return '<section class="panel" id="arrivalPolicyPanel" style="margin-top:14px"><h2>Prazo de chegada à loja</h2>'+
+ '<p class="small">Somente antes da retirada. O servidor controla o prazo e busca outro entregador próximo quando ele expira. A localização precisa é obrigatória.</p>'+
+ '<label class="up-priced-check"><input id="arrival_enabled" type="checkbox" '+(p.enabled?'checked ':'')+(can?'':'disabled')+'><span>Ativar redistribuição por atraso</span></label>'+
+ '<label class="up-priced-check"><input id="arrival_dynamic" type="checkbox" '+(p.dynamic?'checked ':'')+(can?'':'disabled')+'><span>Calcular prazo conforme a distância</span></label>'+
+ '<div class="rate-grid">'+field("minutes","Prazo fixo / contingência (min)",5,60)+field("min_minutes","Prazo mínimo (min)",3,60)+field("max_minutes","Prazo máximo (min)",3,90)+field("buffer_minutes","Margem (min)",0,30)+field("speed_kmh","Velocidade estimada (km/h)",5,60)+field("dispatch_radius_km","Raio de redistribuição (km)",1,30)+'</div>'+
+ '<p class="small">Estimativa sem trânsito em tempo real. Sem substituto disponível, o pedido permanece aguardando. Não altera valores já definidos.</p>'+
+ (can?'<button class="button secondary" data-action="arrival-save">Salvar regras de chegada</button>':'')+'</section>';
+}
+async function loadArrivalPolicy(can){
+ try{const response=await call("arrival_policy_get");STORE.data.arrivalPolicy=response.arrival;if(STORE.page==="pricing"&&$("#arrivalPolicyPanel"))$("#arrivalPolicyPanel").outerHTML=arrivalPolicyPanel(can);}
+ catch(e){if(STORE.page==="pricing"&&$("#arrivalPolicyPanel"))$("#arrivalPolicyPanel").textContent="Configuração de chegada indisponível. Nenhuma regra foi alterada.";}
+}
+
 function pricingView(){
  const d=STORE.data.pricing||{},t=d.tariff||{},w=d.waiting||{},can=isManager();
  $("#main").innerHTML='<div class="hero"><div><div class="hero-eyebrow">UP ENTREGAS • VALORES</div><h2>Tarifas, rotas e espera</h2><p>Remuneração do entregador independente da taxa cobrada pela loja.</p></div><div class="hero-mark">R$</div></div>'+
@@ -14,22 +31,9 @@ function pricingView(){
  '<section class="panel"><h2>Espera do entregador</h2>'+
  '<label for="waitBlock">Minutos por bloco</label><input class="field" id="waitBlock" type="number" min="1" max="60" step="1" value="'+(w.block_minutes??5)+'" '+(can?"":"disabled")+'>'+
  '<label for="waitMoney">Valor por bloco completo (R$)</label><input class="field" id="waitMoney" type="number" min="0" max="100" step="0.01" value="'+Number(w.block_amount??1).toFixed(2)+'" '+(can?"":"disabled")+'>'+
- '<label class="up-priced-check"><input id="waitEnabled" type="checkbox" '+
- (w.enabled&&w.simulation_only===false?'checked ':'')+(can?'':'disabled')+
- '><span>Pagar espera automaticamente ao entregador (novas corridas)</span></label>'+
- (can?'<button class="button secondary" data-action="wait-save">Salvar regras da espera</button>':'')+
+ (can?'<button class="button secondary" data-action="wait-save">Guardar espera</button>':'')+
  '<p class="small">Cada agrupamento aceito reinicia a contagem. Valores já conquistados ficam registrados.</p>'+
- '<div class="up-priced-note">'+(d.waiting_live?
- 'Cobrança de espera ativa para novas chegadas. Blocos incompletos não são pagos.':
- 'Cobrança de espera desligada. Você pode testar sem lançar valores.')+
- '</div></section></div>'+
- '<section class="panel" style="margin-top:14px"><h2>Agrupamento de corridas</h2>'+
- '<p class="small">Apenas para entregadores indo à loja ou aguardando a retirada, antes do primeiro pedido coletado. Somente pedidos da mesma loja. Cada aceite reinicia a tolerância de espera.</p>'+
- '<label class="up-priced-check"><input id="groupingEnabled" type="checkbox" '+
- (t.grouping_enabled?'checked ':'')+(can?'':'disabled')+
- '><span>Permitir ofertas agrupadas para os entregadores com app atualizado</span></label>'+
- (can?'<button class="button secondary" data-action="grouping-save">Salvar agrupamento</button>':'')+
- '<div class="up-priced-note">Não há limite arbitrário de pedidos. A liberação é bloqueada após a primeira retirada. Cada oferta tem remuneração individual.</div></section>'+
+ '<div class="up-priced-note">Parâmetros para simulação. A cobrança automática ainda NÃO está ligada à carteira.</div></section></div>'+
  '<section class="panel" style="margin-top:14px"><h2>Simulador de rotas</h2>'+
  '<p class="small">Escolha um ponto, toque no mapa e calcule. Cliente B é opcional para simular agrupamento; não despacha nenhuma corrida.</p>'+
  '<div class="actions"><button class="button secondary" data-action="price-point" data-point="shop">Loja</button>'+
@@ -50,6 +54,8 @@ function pricingView(){
   '<input type="number" class="field" id="priceAfter" min="0" step="0.1" value="4"></label></div>'+
   '<button class="button secondary" data-action="wait-sim">Calcular espera</button>'+
   '<div id="priceWaitSim" class="rate-result">Simulação sem efeito no financeiro.</div></section>');
+ $("#main").insertAdjacentHTML("beforeend",arrivalPolicyPanel(false));
+ loadArrivalPolicy(can);
  makePriceMap();
 }
 function makePriceMap(){
@@ -85,14 +91,22 @@ async function calculatePriceRoute(){
   $("#priceResult").textContent=r.distance_km.toFixed(2)+" km • "+r.duration_minutes.toFixed(1)+" min estimados. "+
    (b?"Menor trajeto simulado: loja, "+(selected.i?"B, A. ":"A, B. "):"")+
    (pay===null?"Tarifa não ativa. ":"Referência da tarifa: "+cash(pay)+". ")+
-   (STORE.data.pricing?.grouping_live?"Agrupamento permitido até a primeira retirada.":"Agrupamento está desativado.");
+   "Agrupamento real ainda não habilitado.";
  }catch(e){$("#priceResult").textContent="Não foi possível obter a rota.";notice(e.message,true)}
 }
 document.addEventListener("click",async e=>{
  const t=e.target.closest("[data-action]");if(!t||STORE.page!=="pricing")return;
- const a=t.dataset.action;if(!["price-point","price-route","price-clear","price-save","wait-save","wait-sim","grouping-save"].includes(a))return;
+ const a=t.dataset.action;if(!["price-point","price-route","price-clear","price-save","wait-save","wait-sim","arrival-save"].includes(a))return;
  try{
 
+  if(a==="arrival-save"){
+   if(!isManager())return;
+   const value={enabled:$("#arrival_enabled").checked,dynamic:$("#arrival_dynamic").checked};
+   for(const key of ["minutes","min_minutes","max_minutes","buffer_minutes","speed_kmh","dispatch_radius_km"]){const el=$("#arrival_"+key);if(!el.value||!el.checkValidity())throw Error("Confira os limites dos campos.");value[key]=Number(el.value);}
+   if(value.min_minutes>value.max_minutes)throw Error("O prazo mínimo não pode superar o máximo.");
+   t.disabled=true;
+   try{const saved=await call("arrival_policy_save",{value});STORE.data.arrivalPolicy=saved.arrival;notice("Regras de chegada salvas.");pricingView();}finally{t.disabled=false;}
+  }
   if(a==="wait-sim"){
    const block=Number($("#waitBlock").value),amt=Number($("#waitMoney").value),
     before=Number($("#priceBefore").value),after=Number($("#priceAfter").value);
@@ -114,20 +128,9 @@ document.addEventListener("click",async e=>{
    notice("Tarifa gravada.");STORE.data.pricing=await call("pricing_policy_get");pricingView();
   }
   if(a==="wait-save"){
-   const enabled=$("#waitEnabled").checked;
-   if(!confirm(enabled?"Ativar crédito automático de espera em novas corridas? Pagará somente blocos completos e não recalculará o passado.":"Salvar espera sem cobrança automática?"))return;
-   await call("waiting_policy_save",{block_minutes:Number($("#waitBlock").value),
-     block_amount:Number($("#waitMoney").value),enabled});
-   notice(enabled?"Espera automática ativada para novos ciclos.":"Espera salva, cobrança desligada.");
+   await call("waiting_policy_save",{block_minutes:Number($("#waitBlock").value),block_amount:Number($("#waitMoney").value)});
+   notice("Espera parametrizada. Cobrança permanece desligada.");
    STORE.data.pricing=await call("pricing_policy_get");pricingView();
-  }
-  if(a==="grouping-save"){
-   const enabled=$("#groupingEnabled").checked;
-   if(!confirm(enabled?"Permitir agrupamentos reais antes da retirada para entregadores com app atualizado?":"Desativar novos agrupamentos? Os já aceitos continuam."))return;
-   await call("grouping_save",{enabled});
-   STORE.data.pricing=await call("pricing_policy_get");
-   notice(enabled?"Agrupamento habilitado.":"Novos agrupamentos desativados.");
-   pricingView();
   }
  }catch(err){notice(err.message||"Erro ao aplicar configuração.",true)}
 });
