@@ -1444,7 +1444,7 @@ public class MainActivity extends AppCompatActivity {
         boolean paidOnline = isPaidOnlinePayment(payment) || (stop != null && mapBool(stop, "pagoOnline"));
 
         LinearLayout content = new LinearLayout(this); content.setOrientation(LinearLayout.VERTICAL);
-        EditText code = addFormField(content, "Código de entrega", InputType.TYPE_CLASS_NUMBER);
+        EditText code = addDeliveryKeypad(content);
         EditText received = addFormField(content, "Valor recebido do cliente", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         if (paidOnline) {
             received.setText("0.00");
@@ -1458,16 +1458,16 @@ public class MainActivity extends AppCompatActivity {
         cancel.setOnClickListener(v -> dialog.dismiss());
         confirm.setOnClickListener(v -> {
             if (!requireInternetForAction()) return;
-            if (code.getText().toString().trim().isEmpty()) { code.setError("Digite o código do cliente"); return; }
+            if (!code.getText().toString().matches("[0-9]{4}")) { code.setError("Digite os quatro números do código"); return; }
             confirm.setEnabled(false); confirm.setText("Concluindo…");
             repo.finishRouteStop(driverId, rideId, code.getText().toString().trim(), parseMoney(received.getText().toString()))
                     .addOnSuccessListener(remaining -> {
                         dialog.dismiss();
                         if (remaining != null && remaining > 0) {
-                            toast("Entrega concluída. Próxima parada liberada.");
+                            showDeliverySuccess("Entrega concluída!", "Próxima parada liberada.");
                             startTracking(true); reloadRide();
                         } else {
-                            stopTracking(); clearCurrentRide(false); toast("Rota concluída. Bom trabalho!"); render();
+                            stopTracking(); clearCurrentRide(false); render(); showDeliverySuccess("Rota concluída!", "Bom trabalho!");
                         }
                     }).addOnFailureListener(e -> { confirm.setEnabled(true); confirm.setText("Concluir esta parada"); toast(e.getMessage()); });
         });
@@ -1567,6 +1567,63 @@ public class MainActivity extends AppCompatActivity {
         return Ui.fieldEdit(box);
     }
 
+    // O código é digitado exclusivamente pelo teclado próprio da UP.
+    private EditText addDeliveryKeypad(LinearLayout parent) {
+        EditText code = addFormField(parent, "Código de entrega", InputType.TYPE_CLASS_NUMBER);
+        code.setShowSoftInputOnFocus(false);
+        code.setLongClickable(false);
+        code.setTextIsSelectable(false);
+        code.setGravity(Gravity.CENTER);
+        code.setTextSize(28);
+        code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
+        String[] keys = {"1","2","3","4","5","6","7","8","9","Limpar","0","⌫"};
+        for (int row = 0; row < 4; row++) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 3; col++) {
+                String key = keys[row * 3 + col];
+                Button button = Ui.secondaryButton(this, key);
+                button.setTextSize(key.length() > 1 ? 14 : 22);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 54), 1f);
+                lp.setMargins(Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3));
+                line.addView(button, lp);
+                button.setOnClickListener(v -> {
+                    String value = code.getText().toString();
+                    if ("Limpar".equals(key)) value = "";
+                    else if ("⌫".equals(key)) value = value.isEmpty() ? "" : value.substring(0, value.length() - 1);
+                    else if (value.length() < 4) value += key;
+                    code.setText(value);
+                    code.setSelection(code.length());
+                    code.setError(null);
+                });
+            }
+            parent.addView(line);
+        }
+        return code;
+    }
+
+    private void showDeliverySuccess(String title, String message) {
+        if (isFinishing() || isDestroyed()) return;
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView mark = Ui.text(this, "UP!  ✓", 42, true);
+        mark.setTextColor(Ui.color(this, R.color.up_success));
+        mark.setGravity(Gravity.CENTER);
+        mark.setPadding(0, Ui.dp(this, 20), 0, Ui.dp(this, 20));
+        content.addView(mark);
+        TextView label = Ui.text(this, message, 16, true);
+        label.setGravity(Gravity.CENTER);
+        content.addView(label);
+        Button close = Ui.greenButton(this, "Continuar");
+        content.addView(close);
+        InAppPanel panel = createSheet(title, "Confirmação recebida pelo servidor", content);
+        close.setOnClickListener(v -> panel.dismiss());
+        panel.show();
+        mark.setScaleX(0.65f); mark.setScaleY(0.65f); mark.setAlpha(0f);
+        mark.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(420L).start();
+    }
+
     private void pickupPanel() {
         String expected = pick("codigoRetirada", "codigoLiberacao", "codigoParaRetirada", "codigoRetiradaLoja");
 
@@ -1618,7 +1675,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
 
-        EditText code = addFormField(content, "Código de entrega", InputType.TYPE_CLASS_NUMBER);
+        EditText code = addDeliveryKeypad(content);
 
         EditText received = addFormField(content, "Valor recebido do cliente",
                 InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -1649,8 +1706,8 @@ public class MainActivity extends AppCompatActivity {
         cancel.setOnClickListener(v -> dialog.dismiss());
         confirm.setOnClickListener(v -> {
             if (!requireInternetForAction()) return;
-            if (code.getText().toString().trim().isEmpty()) {
-                code.setError("Digite o código do cliente");
+            if (!code.getText().toString().matches("[0-9]{4}")) {
+                code.setError("Digite os quatro números do código");
                 return;
             }
             double amount = parseMoney(received.getText().toString());
@@ -1663,7 +1720,7 @@ public class MainActivity extends AppCompatActivity {
                         stopTracking();
                         boolean wasSupabase = rideId.startsWith("supabase:");
                         clearCurrentRide(false);
-                        toast("Entrega concluída.");
+                        showDeliverySuccess("Entrega concluída!", "Bom trabalho!");
                         if (wasSupabase) {
                             new SupabaseDriverApi().groupMissions()
                                 .addOnSuccessListener(other -> {
