@@ -72,6 +72,14 @@ public final class SupabaseDriverApi {
         return voidCall("presence", body);
     }
 
+    public Task<Void> idleLocation(double lat, double lng, float accuracy) {
+        JSONObject body = new JSONObject();
+        put(body, "lat", lat);
+        put(body, "lng", lng);
+        put(body, "accuracy", accuracy);
+        return voidCall("idle_location", body);
+    }
+
     public Task<Void> telemetry(int batteryLevel, boolean charging) {
         JSONObject body = new JSONObject();
         put(body, "battery_level", batteryLevel);
