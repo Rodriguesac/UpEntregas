@@ -1,6 +1,16 @@
 package com.rodriguesacai.entregador;
 
 import android.app.Service;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.os.SystemClock;
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationCallback;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -27,6 +37,57 @@ public class OnlineService extends Service {
     private int lastBatteryLevel = -100;
     private boolean lastCharging = false;
     private boolean telemetrySent = false;
+    private final SupabaseDriverApi idleApi = new SupabaseDriverApi();
+    private FusedLocationProviderClient gps;
+    private LocationCallback gpsCallback;
+    private Location lastSentLocation;
+    private long lastSentTime = 0L;
+    private long lastAttempt = 0L;
+    private boolean gpsSending = false;
+    private boolean gpsForeground = false;
+
+    private boolean canTrack() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private int foregroundType() {
+        int type = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
+        if (gpsForeground && Build.VERSION.SDK_INT >= 29) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+        return type;
+    }
+
+    private void startIdleGps() {
+        if (gpsCallback != null || !gpsForeground || !canTrack()) return;
+        gps = LocationServices.getFusedLocationProviderClient(this);
+        gpsCallback = new LocationCallback() {
+            @Override public void onLocationResult(LocationResult result) {
+                Location point = result.getLastLocation();
+                if (point == null || !point.hasAccuracy() || point.getAccuracy() > 75f) return;
+                long now = SystemClock.elapsedRealtime();
+                if (now - point.getElapsedRealtimeNanos() / 1000000L > 30000L) return;
+                if (gpsSending || (lastAttempt != 0L && now - lastAttempt < 30000L)) return;
+                boolean first = lastSentLocation == null;
+                boolean moved = !first && point.distanceTo(lastSentLocation) >= 100f;
+                boolean heartbeat = !first && now - lastSentTime >= 300000L;
+                if (!first && !moved && !heartbeat) return;
+                gpsSending = true;
+                lastAttempt = now;
+                idleApi.idleLocation(point.getLatitude(), point.getLongitude(), point.getAccuracy())
+                    .addOnSuccessListener(unused -> {
+                        lastSentLocation = new Location(point);
+                        lastSentTime = now;
+                        gpsSending = false;
+                    }).addOnFailureListener(e -> gpsSending = false);
+            }
+        };
+        LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 30000L)
+            .setMinUpdateIntervalMillis(15000L).setMaxUpdateAgeMillis(0L).build();
+        try {
+            gps.requestLocationUpdates(request, gpsCallback, getMainLooper());
+        } catch (SecurityException e) {
+            gpsCallback = null;
+        }
+    }
     private final Runnable telemetry = new Runnable() {
         @Override public void run() {
             publishTelemetry();
@@ -55,10 +116,16 @@ public class OnlineService extends Service {
             return START_NOT_STICKY;
         }
 
-        int type = Build.VERSION.SDK_INT >= 34
-                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
-        ServiceCompat.startForeground(this, NotificationHelper.ONLINE_ID,
-                NotificationHelper.onlineNotification(this, "Aguardando novas corridas e rotas"), type);
+        gpsForeground = canTrack();
+        try {
+            ServiceCompat.startForeground(this, NotificationHelper.ONLINE_ID,
+                    NotificationHelper.onlineNotification(this, "Aguardando novas corridas e rotas"), foregroundType());
+        } catch (SecurityException e) {
+            gpsForeground = false;
+            ServiceCompat.startForeground(this, NotificationHelper.ONLINE_ID,
+                    NotificationHelper.onlineNotification(this, "ONLINE • GPS indisponível"), foregroundType());
+        }
+        startIdleGps();
         attachListeners();
         handler.removeCallbacks(telemetry);
         handler.post(telemetry);
@@ -140,7 +207,7 @@ public class OnlineService extends Service {
         ServiceCompat.startForeground(this, NotificationHelper.ONLINE_ID,
                 NotificationHelper.onlineNotification(this,
                         "ONLINE • conexão será restabelecida automaticamente"),
-                Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0);
+                foregroundType());
     }
 
     private void publishTelemetry() {
@@ -165,6 +232,8 @@ public class OnlineService extends Service {
         if (rideListener != null) rideListener.remove();
         if (routeListener != null) routeListener.remove();
         handler.removeCallbacks(telemetry);
+        if (gps != null && gpsCallback != null) gps.removeLocationUpdates(gpsCallback);
+        gpsCallback = null;
         OfferAlertPlayer.stop();
         super.onDestroy();
     }
