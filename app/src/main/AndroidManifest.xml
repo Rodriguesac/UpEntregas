@@ -40,7 +40,7 @@
             android:name=".OnlineService"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Mantem o entregador explicitamente ONLINE e escuta ofertas de entrega direcionadas em tempo real, com notificacao permanente visivel ao usuario." />
