@@ -15,8 +15,8 @@ android {
         applicationId 'com.rodriguesacai.entregador'
         minSdk 26
         targetSdk 35
-        versionCode 280
-        versionName '2.8.0-rastreamento-economico'
+        versionCode 290
+        versionName '2.9.0'
 
         // Endpoint público configurável em build. Nenhum segredo privado no APK.
         // Valores padrão preservam a conexão da versão já em produção.

@@ -65,6 +65,9 @@ public class MainActivity extends AppCompatActivity {
     // 0 Início, 1 Corridas, 2 Ganhos, 3 Conta, 4 Notificações, 5 Perfil, 6 Pix, 7 Operação
     private int currentTab = 0;
     private int deepReturnTab = 0;
+    private boolean changingAvailability = false;
+    private boolean profileVerified = false;
+    private String noticeFilter = "all";
 
     private final ActivityResultLauncher<Intent> loginLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), r -> {
@@ -129,6 +132,7 @@ public class MainActivity extends AppCompatActivity {
         FirebaseMessaging.getInstance().getToken().addOnSuccessListener(t -> repo.saveToken(driverId, t));
         repo.loadDriver(driverId, new DriverRepository.DriverCallback() {
             @Override public void onResult(DocumentSnapshot d) {
+                profileVerified = d != null && d.exists();
                 driverName = DriverRepository.first(d, "nomeCompleto", "nome");
                 online = Boolean.TRUE.equals(d.getBoolean("online"));
                 hasCash = Boolean.TRUE.equals(d.getBoolean("temTroco"));
@@ -173,7 +177,8 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override public void onError(Exception e) {
-                toast("Falha ao carregar cadastro: " + e.getMessage());
+                profileVerified = false;
+                toast("Não foi possível verificar seu cadastro. Confira a conexão.");
                 render();
             }
         });
@@ -330,6 +335,9 @@ public class MainActivity extends AppCompatActivity {
         } else if (currentTab == 7) {
             showPageHeader("Operação", true);
             showOperationPage();
+        } else if (currentTab == 8) {
+            showPageHeader("Condições de trabalho", true);
+            showSupportPage();
         } else {
             currentTab = 0;
             showHeader();
@@ -351,8 +359,8 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView onlineTitle = Ui.text(this,
-                hasRide ? (offer ? "Nova entrega" : "Entrega em andamento") : (online ? "Online" : "Offline"),
-                24, true);
+                hasRide ? (offer ? "Nova entrega" : "Entrega em andamento") : (online ? "Você está online" : "Você está offline"),
+                21, true);
         onlineTitle.setTextColor(Ui.color(this,
                 hasRide ? R.color.up_purple : (online ? R.color.up_success : R.color.up_text)));
         texts.addView(onlineTitle);
@@ -361,35 +369,34 @@ public class MainActivity extends AppCompatActivity {
                         (online ? "Pronto para receber entregas." : "Ative quando estiver disponível."), 13));
         top.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        SwitchMaterial sw = new SwitchMaterial(this);
-        sw.setChecked(online);
-        sw.setEnabled(!hasRide);
-        sw.setShowText(false);
-        sw.setOnCheckedChangeListener((b, v) -> {
-            if (hasRide) return;
-            if (v && !hasInternet()) {
-                sw.setChecked(false);
-                toast("Sem internet. Conecte-se para ficar online.");
-                return;
-            }
-            if (v && !hasCorePermissions()) {
-                sw.setChecked(false);
+        availability.addView(top);
+        Button availabilityButton = online ? Ui.dangerButton(this, "Ficar offline") : Ui.greenButton(this, "Ficar online");
+        availabilityButton.setEnabled(!hasRide && !changingAvailability);
+        availabilityButton.setOnClickListener(view -> {
+            if (changingAvailability || (ride != null && ride.exists())) return;
+            boolean target = !online;
+            if (target && !hasInternet()) { toast("Sem internet. Conecte-se para ficar online."); return; }
+            if (target && !hasCorePermissions()) {
                 toast("Libere localização e notificações para ficar online.");
                 startActivity(new Intent(this, PermissionCenterActivity.class));
                 return;
             }
-            repo.setOnline(driverId, v).addOnSuccessListener(x -> {
-                online = v;
-                if (v) OnlineService.start(this); else OnlineService.stop(this);
+            changingAvailability = true;
+            availabilityButton.setEnabled(false);
+            availabilityButton.setText("Atualizando…");
+            repo.setOnline(driverId, target).addOnSuccessListener(x -> {
+                changingAvailability = false;
+                online = target;
+                if (target) OnlineService.start(this); else OnlineService.stop(this);
                 listenOffers();
                 render();
             }).addOnFailureListener(e -> {
-                sw.setChecked(!v);
-                toast(e.getMessage());
+                changingAvailability = false;
+                toast("Não foi possível atualizar sua disponibilidade. Tente novamente.");
+                render();
             });
         });
-        top.addView(sw);
-        availability.addView(top);
+        availability.addView(availabilityButton);
         root.addView(availability);
 
         if (!hasCorePermissions()) {
@@ -430,6 +437,9 @@ public class MainActivity extends AppCompatActivity {
                             "Fique online quando quiser voltar a receber entregas.", 13));
         }
         root.addView(next);
+        LinearLayout health = Ui.menuRow(this, "+", "Condições de trabalho", "Confira se está pronto para receber entregas");
+        health.setOnClickListener(v -> { deepReturnTab = 0; currentTab = 8; render(); });
+        root.addView(health);
     }
 
     private void showRide() {
@@ -597,7 +607,7 @@ public class MainActivity extends AppCompatActivity {
 
         if (offer) {
             Button accept = Ui.greenButton(this, "Aceitar entrega");
-            Button reject = Ui.outlineButton(this, "Recusar");
+            Button reject = Ui.dangerButton(this, "Recusar");
             accept.setOnClickListener(v -> {
                 if (!requireInternetForAction()) return;
                 accept.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
@@ -2040,12 +2050,12 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout header = Ui.row(this);
         header.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 10));
 
-        header.addView(Ui.upMark(this, 50));
+        header.addView(Ui.upMark(this, 42));
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
-        titles.addView(Ui.text(this, "UP Entregas", 20, true));
+        titles.addView(Ui.text(this, "UP Entregador", 19, true));
         String hello = driverName.isEmpty() ? "Pronto para rodar" : "Olá, " + firstName(driverName);
         titles.addView(Ui.muted(this, hello, 12));
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -2065,7 +2075,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout home = Ui.navItemView(this, R.drawable.ic_nav_home, "Início", currentTab == 0);
         LinearLayout rides = Ui.navItemView(this, R.drawable.ic_nav_rides, mission ? "Entrega" : "Corridas", currentTab == 1);
         LinearLayout earnings = Ui.navItemView(this, R.drawable.ic_nav_wallet, "Ganhos", currentTab == 2);
-        LinearLayout account = Ui.navItemView(this, R.drawable.ic_nav_account, "Conta", currentTab == 3 || currentTab == 5 || currentTab == 6);
+        LinearLayout account = Ui.navItemView(this, R.drawable.ic_nav_account, "Conta", currentTab == 3 || currentTab == 5 || currentTab == 6 || currentTab == 7 || (currentTab == 8 && deepReturnTab == 3));
 
         home.setOnClickListener(v -> { currentTab = 0; render(); });
         rides.setOnClickListener(v -> { currentTab = 1; render(); });
@@ -2271,6 +2281,9 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout permissionsRow = Ui.menuRow(this, "+", "Permissões e bateria", "Só mexa aqui se o app pedir");
         permissionsRow.setOnClickListener(v -> startActivity(new Intent(this, PermissionCenterActivity.class)));
         root.addView(permissionsRow);
+        LinearLayout support = Ui.menuRow(this, "+", "Condições de trabalho", "Verificar aparelho e gerar código para suporte");
+        support.setOnClickListener(v -> { deepReturnTab = 3; currentTab = 8; render(); });
+        root.addView(support);
 
         LinearLayout appearance = Ui.menuRow(this, "☼", "Aparência", ThemePrefs.isDark(this) ? "Tema escuro" : "Tema claro");
         appearance.setOnClickListener(v -> ThemePrefs.toggle(this));
@@ -2295,32 +2308,77 @@ public class MainActivity extends AppCompatActivity {
         root.addView(logoutRow);
     }
 
+    private String notificationKind(UpDocument d) {
+        String s = (DriverRepository.first(d, "title", "titulo", "categoria", "category") + " " +
+                DriverRepository.first(d, "message", "mensagem")).toLowerCase(Locale.ROOT);
+        return s.contains("corrida") || s.contains("entrega") || s.contains("oferta") ? "rides" : "system";
+    }
+
     private void showNotificationsPage() {
+        LinearLayout filters = Ui.row(this);
+        String[] keys = {"all", "rides", "system"};
+        String[] labels = {"Todas", "Corridas", "Sistema"};
+        for (int i = 0; i < keys.length; i++) {
+            final String key = keys[i];
+            Button filter = Ui.choiceButton(this, labels[i], key.equals(noticeFilter));
+            filter.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            filter.setOnClickListener(v -> { noticeFilter = key; render(); });
+            filters.addView(filter);
+        }
+        root.addView(filters);
         LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
         holder.addView(Ui.muted(this, "Carregando notificações…", 13));
         root.addView(holder);
+        final String selected = noticeFilter;
         repo.loadNotifications(driverId).addOnSuccessListener(q -> {
-            if (currentTab != 4) return;
+            if (currentTab != 4 || !selected.equals(noticeFilter)) return;
             holder.removeAllViews();
             ArrayList<UpDocument> docs = new ArrayList<>(q.getDocuments());
             docs.sort((a, b) -> Long.compare(docMillis(b), docMillis(a)));
+            android.content.SharedPreferences prefs = getSharedPreferences("up_notice_read", MODE_PRIVATE);
+            long readAt = prefs.getLong(driverId, 0L);
+            Button mark = Ui.secondaryButton(this, "Marcar todas como lidas");
+            mark.setOnClickListener(v -> {
+                long newest = readAt;
+                for (UpDocument d : docs) newest = Math.max(newest, docMillis(d));
+                prefs.edit().putLong(driverId, newest).apply();
+                render();
+            });
+            if (!docs.isEmpty()) holder.addView(mark);
             int shown = 0;
+            String previousDay = "";
             for (UpDocument d : docs) {
-                if (shown++ >= 20) break;
+                String kind = notificationKind(d);
+                if (!"all".equals(selected) && !selected.equals(kind)) continue;
+                if (shown++ >= 50) break;
                 String title = DriverRepository.first(d, "title", "titulo", "categoria", "category");
                 String msg = DriverRepository.first(d, "message", "mensagem");
-                LinearLayout card = Ui.compactCard(this);
-                card.addView(Ui.text(this, title.isEmpty() ? "UP Entregas" : title, 15, true));
-                if (!msg.isEmpty()) card.addView(Ui.muted(this, msg, 13));
                 Date when = docDate(d);
-                if (when != null) card.addView(Ui.muted(this, String.valueOf(android.text.format.DateFormat.format("dd/MM • HH:mm", when)), 11));
+                String day = when == null ? "Sem data" : android.text.format.DateFormat.format("dd/MM/yyyy", when).toString();
+                if (!day.equals(previousDay)) { holder.addView(Ui.sectionTitle(this, day)); previousDay = day; }
+                LinearLayout card = Ui.compactCard(this);
+                boolean unread = docMillis(d) > readAt;
+                card.addView(Ui.pill(this, unread ? "NOVO" : ("rides".equals(kind) ? "CORRIDA" : "SISTEMA"), unread ? R.color.up_warning : R.color.up_text_muted));
+                card.addView(Ui.text(this, title.isEmpty() ? "Aviso da UP" : title, 16, true));
+                if (!msg.isEmpty()) card.addView(Ui.muted(this, msg, 13));
+                if (when != null) card.addView(Ui.muted(this, android.text.format.DateFormat.format("HH:mm", when).toString(), 11));
                 holder.addView(card);
             }
-            if (holder.getChildCount() == 0) holder.addView(Ui.muted(this, "Nenhuma notificação por enquanto.", 13));
+            if (shown == 0) holder.addView(Ui.muted(this, "Nenhuma notificação nesta categoria.", 13));
         }).addOnFailureListener(e -> {
-            if (currentTab == 4) { holder.removeAllViews(); holder.addView(Ui.muted(this, "Não foi possível carregar as notificações.", 13)); }
+            if (currentTab == 4) {
+                holder.removeAllViews();
+                holder.addView(Ui.muted(this, "Não foi possível carregar os avisos.", 13));
+                Button retry = Ui.secondaryButton(this, "Tentar novamente");
+                retry.setOnClickListener(v -> render());
+                holder.addView(retry);
+            }
         });
+    }
+
+    private void showSupportPage() {
+        SupportPanel.show(this, root, online, profileVerified, hasInternet(), () -> render());
     }
 
     private void showProfilePage() {

@@ -125,8 +125,8 @@ public final class Ui {
 
     public static Button greenButton(Context c, String s) {
         Button b = button(c, s);
-        b.setTextColor(0xFF0C2415);
-        b.setBackgroundTintList(ColorStateList.valueOf(color(c, R.color.up_green)));
+        b.setTextColor(0xFFFFFFFF);
+        b.setBackgroundTintList(ColorStateList.valueOf(0xFF15803D));
         return b;
     }
 
@@ -170,7 +170,7 @@ public final class Ui {
 
     public static Button dangerButton(Context c, String s) {
         Button b = button(c, s);
-        b.setBackgroundTintList(ColorStateList.valueOf(color(c, R.color.up_danger)));
+        b.setBackgroundTintList(ColorStateList.valueOf(0xFFB91C1C));
         return b;
     }
 

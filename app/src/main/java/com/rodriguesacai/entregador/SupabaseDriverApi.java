@@ -167,7 +167,14 @@ public final class SupabaseDriverApi {
         });
     }
 
-    private Task<JSONObject> call(String action, JSONObject payload) {
+    public Task<JSONObject> supportReport(JSONObject payload) {
+        String endpoint = ENDPOINT.substring(0, ENDPOINT.lastIndexOf('/') + 1) + "up-driver-support-v1";
+        return callAt(endpoint, "support", payload);
+    }
+
+    private Task<JSONObject> call(String action, JSONObject payload) { return callAt(ENDPOINT, action, payload); }
+
+    private Task<JSONObject> callAt(String endpoint, String action, JSONObject payload) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) return Tasks.forException(new IllegalStateException("Faça login novamente."));
         TaskCompletionSource<JSONObject> source = new TaskCompletionSource<>();
@@ -177,7 +184,7 @@ public final class SupabaseDriverApi {
                 JSONObject body = new JSONObject(payload.toString());
                 body.put("action", action);
                 byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-                connection = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+                connection = (HttpURLConnection) new URL(endpoint).openConnection();
                 connection.setRequestMethod("POST");
                 connection.setConnectTimeout(9000);
                 connection.setReadTimeout(12000);
